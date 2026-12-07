@@ -363,6 +363,16 @@ def usage_of(stdout):
     return None
 
 
+# ask_model 里关掉用不到的工具和说明，输入从约 8 千降到约 6.3 千 token（剩下的是 Codex 固定的系统提示）
+DISABLED_TOOLS = ("browser_use", "browser_use_external", "computer_use", "image_generation",
+                  "goals", "view_image", "unified_exec", "code_mode_host", "skill_search",
+                  "tool_suggest", "sleep_tool", "in_app_browser", "workspace_dependencies",
+                  "worktrees")
+DISABLED_INSTRUCTIONS = ("include_apply_patch_tool=false", "include_plan_tool=false",
+                         "include_permissions_instructions=false", "include_environment_context=false",
+                         "include_apps_instructions=false")
+
+
 def ask_model(binary, context):
     cfg = read_config()
     model = cfg.get("codex_model", DEFAULT_MODEL)
@@ -374,16 +384,9 @@ def ask_model(binary, context):
         out = tmp / "out.json"
         base = [binary, "exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
                 "--sandbox", "read-only", "-C", str(tmp),
-                "--disable", "hooks", "--disable", "shell_tool", "--disable", "plugins",
-                "--disable", "apps", "--disable", "multi_agent",
-                # 关掉用不到的工具和说明，输入从约 8 千降到约 6.3 千 token（剩下的是 Codex 固定的系统提示）
-                *[x for f in ("browser_use", "browser_use_external", "computer_use", "image_generation",
-                              "goals", "view_image", "unified_exec", "code_mode_host", "skill_search",
-                              "tool_suggest", "sleep_tool", "in_app_browser", "workspace_dependencies",
-                              "worktrees") for x in ("--disable", f)],
-                *[x for c in ("include_apply_patch_tool=false", "include_plan_tool=false",
-                              "include_permissions_instructions=false", "include_environment_context=false",
-                              "include_apps_instructions=false") for x in ("-c", c)],
+                *[x for t in ("hooks", "shell_tool", "plugins", "apps", "multi_agent") for x in ("--disable", t)],
+                *[x for t in DISABLED_TOOLS for x in ("--disable", t)],
+                *[x for c in DISABLED_INSTRUCTIONS for x in ("-c", c)],
                 "-c", f'model_reasoning_effort="{effort}"', "-c", "project_doc_max_bytes=0",
                 "-c", "skills.max_context_tokens=1", "-c", "agents.enabled=false",
                 "-c", 'web_search="disabled"',
@@ -438,6 +441,75 @@ def ensure_snapshot(srv, sections):
 
 # ---------- 主流程 ----------
 
+def route_checks(thread, rounds):
+    """归位前的门槛检查，返回该跳过时的状态 dict（不跳过则返回 None）。"""
+    title = thread.get("name") or ""
+    if thread.get("parentThreadId") or thread.get("ephemeral"):
+        return {"status": "skip_child", "done": True}
+    # 定时任务、子 Agent、codex exec 派发的会话不是用户自己开的对话，不归位
+    if thread.get("source") == "exec" or thread.get("threadSource") in ("automation", "subagent"):
+        return {"status": "skip_non_user", "done": True}
+    if TITLE_RE.match(title):
+        return {"status": "already_titled", "done": True}
+    if len(rounds) > MAX_USER_TURNS:
+        return {"status": "old_thread", "done": True}
+    if all(re.sub(r"[\W_]+", "", r["user"]).casefold() in TRIVIAL for r in rounds):
+        return {"status": "wait_for_content"}  # 只是打招呼，等下一轮
+    return None
+
+
+def route_target(result, names):
+    """把模型给出的标题/分区整理成可执行目标，返回 (new_title, section, proposal)。
+    proposal 非 None 时 section 已放兜底分区，等用户同意新分区后再移。"""
+    new_title = canonical_title(result["title"].strip().strip("`\"'"))
+    if not TITLE_RE.match(new_title):
+        return None, None, None
+    if result.get("waiting") and not new_title.endswith("⏳"):
+        new_title += " ⏳"
+    fallback = next((n for n in names if "杂项" in n), names[-1])
+    section = result["section"].strip()
+    if section not in names:
+        # 兜底分区：名字带「杂项」的那行；用户改了名就用表里最后一行（模板把兜底放在最后）
+        section = fallback
+    proposal = {k: (result.get("new_section") or {}).get(k, "").strip() for k in ("name", "root", "clue")}
+    # 三项不全、名字只有 emoji 或和已有分区重名时不算提议
+    if not (proposal["root"] and proposal["clue"] and len(proposal["name"].split(" ", 1)[-1]) >= 2
+            and " " in proposal["name"] and proposal["name"] not in names):
+        proposal = None
+    if proposal:
+        section = fallback  # 用户同意前先放兜底分区
+    return new_title, section, proposal
+
+
+def route_apply(srv, binary, thread_id, thread, title, names, new_title, section, sections):
+    """把标题和分区写回侧栏：优先桌面端通道，不可用时退回 app-server。
+    返回 (via, moved, now)：via 记录走的通道，moved 是否真的移动了分区。"""
+    # 模型思考期间用户可能已经手动改了标题，以用户为准。
+    # 原来没有标题时，新出现的标题是桌面端自动生成的，照常覆盖
+    now = srv.call("thread/read", {"threadId": thread_id, "includeTurns": False})["thread"]
+    if title and (now.get("name") or "") != title:
+        return "user_renamed", False, now
+    # 新会话常被桌面端放进当前浏览的分区，不代表用户的选择，所以只要和目标不同就移
+    via, moved = "desktop", False
+    try:
+        with DesktopTools(thread_id) as desk:
+            if desk is None:
+                raise RuntimeError("no desktop pipe")
+            desk.call("set_thread_title", {"threadId": thread_id, "title": new_title})
+            if section:
+                moved = desk.move_to_section(section)
+    except Exception as e:  # 桌面端没开或通道不可用：退回 app-server，侧栏要等桌面端重新加载才显示
+        via = f"app-server（{str(e)[:80]}）"
+        srv.call("thread/name/set", {"threadId": thread_id, "name": new_title})
+        if section and (now.get("section") or {}).get("name") != section:
+            sid = next((s["id"] for s in sections if s["name"] == section), None)
+            if not sid:
+                sid = srv.call("threadSection/create", {"name": section})["section"]["id"]
+            srv.call("thread/section/move", {"threadId": thread_id, "sectionId": sid})
+            moved = True
+    return via, moved, now
+
+
 def route(thread_id, turn_id):
     binary = find_codex()
     if not binary:
@@ -449,18 +521,10 @@ def route(thread_id, turn_id):
     with AppServer(binary) as srv:
         thread = read_settled(srv, thread_id, turn_id)
         title = thread.get("name") or ""
-        if thread.get("parentThreadId") or thread.get("ephemeral"):
-            return {"status": "skip_child", "done": True}
-        # 定时任务、子 Agent、codex exec 派发的会话不是用户自己开的对话，不归位
-        if thread.get("source") == "exec" or thread.get("threadSource") in ("automation", "subagent"):
-            return {"status": "skip_non_user", "done": True}
-        if TITLE_RE.match(title):
-            return {"status": "already_titled", "done": True}
         rounds = user_texts(thread)
-        if len(rounds) > MAX_USER_TURNS:
-            return {"status": "old_thread", "done": True}
-        if all(re.sub(r"[\W_]+", "", r["user"]).casefold() in TRIVIAL for r in rounds):
-            return {"status": "wait_for_content"}  # 只是打招呼，等下一轮
+        skip = route_checks(thread, rounds)
+        if skip:
+            return skip
         context = {
             "workspace_map": map_text[:6000],
             "section_names": names,
@@ -468,49 +532,15 @@ def route(thread_id, turn_id):
             "conversation": [{"user": r["user"][:1200], "assistant": r["answer"][-800:]} for r in rounds],
         }
         result, model, usage = ask_model(binary, context)
-        new_title = canonical_title(result["title"].strip().strip("`\"'"))
-        if not TITLE_RE.match(new_title):
-            return {"status": "bad_title", "title": new_title, "model": model}
-        if result.get("waiting") and not new_title.endswith("⏳"):
-            new_title += " ⏳"
-        section = result["section"].strip()
-        fallback = next((n for n in names if "杂项" in n), names[-1])
-        if section not in names:
-            # 兜底分区：名字带「杂项」的那行；用户改了名就用表里最后一行（模板把兜底放在最后）
-            section = fallback
-        proposal = {k: (result.get("new_section") or {}).get(k, "").strip() for k in ("name", "root", "clue")}
-        # 三项不全、名字只有 emoji 或和已有分区重名时不算提议
-        if not (proposal["root"] and proposal["clue"] and len(proposal["name"].split(" ", 1)[-1]) >= 2
-                and " " in proposal["name"] and proposal["name"] not in names):
-            proposal = None
-        if proposal:
-            section = fallback  # 用户同意前先放兜底分区
+        new_title, section, proposal = route_target(result, names)
+        if new_title is None:
+            return {"status": "bad_title", "title": result["title"].strip().strip("`\"'"), "model": model}
 
         sections = srv.paged("threadSection/list", {"limit": 100})
         ensure_snapshot(srv, sections)
-        # 模型思考期间用户可能已经手动改了标题，以用户为准。
-        # 原来没有标题时，新出现的标题是桌面端自动生成的，照常覆盖
-        now = srv.call("thread/read", {"threadId": thread_id, "includeTurns": False})["thread"]
-        if title and (now.get("name") or "") != title:
+        via, moved, now = route_apply(srv, binary, thread_id, thread, title, names, new_title, section, sections)
+        if via == "user_renamed":
             return {"status": "user_renamed", "done": True}
-        # 新会话常被桌面端放进当前浏览的分区，不代表用户的选择，所以只要和目标不同就移
-        via, moved = "desktop", False
-        try:
-            with DesktopTools(thread_id) as desk:
-                if desk is None:
-                    raise RuntimeError("no desktop pipe")
-                desk.call("set_thread_title", {"threadId": thread_id, "title": new_title})
-                if section:
-                    moved = desk.move_to_section(section)
-        except Exception as e:  # 桌面端没开或通道不可用：退回 app-server，侧栏要等桌面端重新加载才显示
-            via = f"app-server（{str(e)[:80]}）"
-            srv.call("thread/name/set", {"threadId": thread_id, "name": new_title})
-            if section and (now.get("section") or {}).get("name") != section:
-                sid = next((s["id"] for s in sections if s["name"] == section), None)
-                if not sid:
-                    sid = srv.call("threadSection/create", {"name": section})["section"]["id"]
-                srv.call("thread/section/move", {"threadId": thread_id, "sectionId": sid})
-                moved = True
         if proposal:
             # 后台不能发消息：留一条记录，用户下一次发消息时由 turn_hint.py 交给会话模型提议
             (STATE / "pending").mkdir(parents=True, exist_ok=True)

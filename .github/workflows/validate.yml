@@ -10,12 +10,16 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-latest
+    # .codex-plugin manifest 声称 Python 3.8 以上，CI 覆盖声称的最低版本
+    strategy:
+      matrix:
+        python-version: ["3.8", "3.11"]
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python-version }}
 
       - name: Byte-compile Python scripts
         run: |
