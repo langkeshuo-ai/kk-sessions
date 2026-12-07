@@ -1,0 +1,53 @@
+name: validate
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Byte-compile Python scripts
+        run: |
+          set -e
+          python -m py_compile install.py skills/kk-session-route/scripts/*.py
+          echo "py_compile OK"
+
+      - name: JSON manifests and hook configs are valid JSON
+        run: |
+          set -e
+          for f in .claude-plugin/plugin.json .claude-plugin/marketplace.json hooks/hooks.json hooks/codex.json; do
+            python -c "import json,sys; json.load(open(sys.argv[1], encoding='utf-8'))" "$f"
+            echo "valid JSON: $f"
+          done
+
+      - name: Marketplace version matches plugin version
+        run: |
+          set -e
+          python - <<'EOF'
+          import json
+          p = json.load(open(".claude-plugin/plugin.json", encoding="utf-8"))["version"]
+          m = json.load(open(".claude-plugin/marketplace.json", encoding="utf-8"))["plugins"][0]["version"]
+          assert p == m, f"plugin.json {p} != marketplace.json {m}"
+          print(f"versions match: {p}")
+          EOF
+
+      - name: YAML workflow files parse
+        run: |
+          set -e
+          pip install pyyaml --quiet
+          for f in .github/workflows/*.yml; do
+            python -c "import yaml,sys; yaml.safe_load(open(sys.argv[1], encoding='utf-8'))" "$f"
+            echo "valid YAML: $f"
+          done
