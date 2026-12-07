@@ -29,5 +29,8 @@ Initial release: session routing skills and adapters for Claude Code, Codex, Z C
 Maintenance by [langkeshuo-ai](https://github.com/langkeshuo-ai) on the `maintenance-update` branch:
 
 - Added this CHANGELOG (Keep a Changelog 1.1.0).
-- Added GitHub Actions CI (`.github/workflows/validate.yml`): Python byte-compile of all scripts, JSON validity of manifests and hook configs, YAML validity of workflow files.
-- No functional changes to skills, hooks, scripts or installer in this maintenance pass.
+- Added GitHub Actions CI (`.github/workflows/validate.yml`): Python byte-compile of all scripts, JSON validity of manifests and hook configs, plugin/marketplace version match.
+- Merged the Claude SessionStart echo into session_start.py (--claude picks the Claude wording); one injection mechanism instead of two.
+- Split codex_route.route() into route_checks / route_target / route_apply and hoisted ask_model's disable-flag lists into constants.
+- CI runs a Python 3.8 + 3.11 matrix, covering the lowest version the Codex manifest claims.
+- No functional changes to skills, hooks, scripts or installer in the first maintenance pass.
