@@ -8,13 +8,9 @@
 - 标题已是 `<类型emoji> <主题>｜…` 格式
 """
 import json
-import re
 import sys
 from pathlib import Path
 
-TYPE_EMOJI = ("✍️", "🔍", "🧪", "🎬", "📤", "🛠️", "🐛", "💬")
-# 变体选择符 U+FE0F 可有可无：模型或输入法常把 ✍️ 写成 ✍
-TITLE_RE = re.compile(r"^(%s)️? .+[｜|]" % "|".join(re.escape(e.rstrip("️")) for e in TYPE_EMOJI))
 REASON = ("[kk-session-route] 本会话还没归位。结束前请按 kk-session-route 的「回答后」一节完成："
           "改标题、归入侧栏分区（要产出文件的任务再切目录），最后一句话说明结果。"
           "如果你已在回复里问用户这个会话该归哪里，直接结束即可。")
@@ -54,6 +50,7 @@ def main():
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from kit import keep_restore_kit
     keep_restore_kit()
+    from codex_route import TITLE_RE
     path = data.get("transcript_path")
     if not path or not Path(path).exists():
         return

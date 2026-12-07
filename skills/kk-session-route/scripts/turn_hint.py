@@ -18,8 +18,6 @@ from pathlib import Path
 HOME = Path.home()
 MAP = HOME / ".agent-rules" / "workspace-map.md"
 PENDING = HOME / ".agent-rules" / "kk-sessions" / "codex" / "pending"
-TYPE_EMOJI = ("✍️", "🔍", "🧪", "🎬", "📤", "🛠️", "🐛", "💬")
-TITLE_RE = re.compile(r"^(%s)️? .+[｜|]" % "|".join(re.escape(e.rstrip("️")) for e in TYPE_EMOJI))
 
 WAITING = "做决定、验收、提供材料、在外部操作等只有用户能做、做完才能继续的事"
 HAS = ("[kk-sessions] 当前会话标题末尾带 ⏳（等用户处理）。本轮回复结束时判断：仍留下" + WAITING +
@@ -75,6 +73,8 @@ def codex_title(thread_id):
 
 
 def hint(event):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from codex_route import TITLE_RE
     if os.environ.get("KK_SESSIONS_WORKER") == "1" or not MAP.exists():
         return None
     # Codex 的钩子进程不带 CODEX_THREAD_ID；按事件内容认：Codex 的事件带 turn_id，记录文件在 ~/.codex 下

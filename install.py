@@ -30,7 +30,6 @@ AGENTS = {
         "root": HOME / ".claude",
         "skills": HOME / ".claude" / "skills",
         "hooks_file": HOME / ".claude" / "settings.json",
-        "matcher": "startup",
         "rules_file": HOME / ".claude" / "CLAUDE.md",
     },
     "codex": {
@@ -58,7 +57,7 @@ def write(f, text):
     f.write_bytes(text.encode("utf-8"))
 
 
-def hook_specs(agent, cfg, skills_dir):
+def hook_specs(agent, skills_dir):
     """本项目要写入的钩子：{事件: 钩子组}。和插件用同一份定义（hooks/hooks.json、hooks/codex.json），
     只把插件目录变量和 Python 换成本机的绝对路径。"""
     src = REPO / "hooks" / ("codex.json" if agent == "codex" else "hooks.json")
@@ -98,7 +97,7 @@ def edit_hooks(agent, cfg, skills_dir, remove):
         return
     data = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
     hooks = data.setdefault("hooks", {})
-    specs = hook_specs(agent, cfg, skills_dir)
+    specs = hook_specs(agent, skills_dir)
     for event in ("SessionStart", "UserPromptSubmit", "Stop"):
         groups = strip_ours(hooks.get(event, []))
         if not remove and event in specs:

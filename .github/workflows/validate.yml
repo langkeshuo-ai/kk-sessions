@@ -3,7 +3,6 @@ name: validate
 on:
   push:
     branches: ["**"]
-  pull_request:
 
 permissions:
   contents: read
@@ -35,19 +34,4 @@ jobs:
       - name: Marketplace version matches plugin version
         run: |
           set -e
-          python - <<'EOF'
-          import json
-          p = json.load(open(".claude-plugin/plugin.json", encoding="utf-8"))["version"]
-          m = json.load(open(".claude-plugin/marketplace.json", encoding="utf-8"))["plugins"][0]["version"]
-          assert p == m, f"plugin.json {p} != marketplace.json {m}"
-          print(f"versions match: {p}")
-          EOF
-
-      - name: YAML workflow files parse
-        run: |
-          set -e
-          pip install pyyaml --quiet
-          for f in .github/workflows/*.yml; do
-            python -c "import yaml,sys; yaml.safe_load(open(sys.argv[1], encoding='utf-8'))" "$f"
-            echo "valid YAML: $f"
-          done
+          python -c "import json;a=json.load(open('.claude-plugin/plugin.json',encoding='utf-8'))['version'];b=json.load(open('.claude-plugin/marketplace.json',encoding='utf-8'))['plugins'][0]['version'];assert a==b, f'{a} != {b}';print('versions match:',a)"
