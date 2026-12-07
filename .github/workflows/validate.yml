@@ -9,8 +9,9 @@ permissions:
 
 jobs:
   validate:
-    runs-on: ubuntu-latest
-    # .codex-plugin manifest 声称 Python 3.8 以上，CI 覆盖声称的最低版本
+    # .codex-plugin manifest 声称 Python 3.8 以上，CI 覆盖声称的最低版本；
+    # 3.8 跑 ubuntu-22.04（ubuntu-latest 的 runner 镜像已不提供 3.8）
+    runs-on: ${{ matrix.python-version == '3.8' && 'ubuntu-22.04' || 'ubuntu-latest' }}
     strategy:
       matrix:
         python-version: ["3.8", "3.11"]
