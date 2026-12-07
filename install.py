@@ -72,6 +72,8 @@ def hook_specs(agent, skills_dir):
             m = re.search(r"scripts/(\w+\.py)", h["command"])
             if m:  # Python 脚本：改成本机 Python + 绝对路径
                 cmd = f'{py} "{(scripts / m.group(1)).as_posix()}"'
+                if agent == "claude" and m.group(1) == "session_start.py":
+                    cmd += " --claude"  # 和插件版 hooks.json 一致：Claude 下选 Claude 版文案
                 h = {"type": "command", "timeout": h.get("timeout", 10), "command": cmd}
                 if agent == "codex" and sys.platform == "win32":
                     h["commandWindows"] = "& " + cmd  # Codex 在 Windows 用 PowerShell 跑钩子
